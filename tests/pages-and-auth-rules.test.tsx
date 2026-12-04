@@ -177,5 +177,59 @@ describe('Server Architecture & Dashboard Pages Security Guarding', () => {
       expect(poller).toBeDefined()
       expect(poller.props.isPaidCallback).toBe(true)
     })
+
+    it('DealDetailPage (/dashboard/[id]) renders deposit "Pay Now" link without target="_blank" or rel="noopener"', async () => {
+      mockGetServerSession.mockResolvedValue({
+        user: { email: 'seller@example.com', name: 'Seller' },
+      })
+      vi.spyOn(sessionModule, 'getAccessTokenOrThrow').mockResolvedValue('valid-token')
+      vi.spyOn(serverModule, 'coreApiFetch').mockImplementation(async (opts: any) => {
+        if (opts.path.includes('/audit-logs')) return { items: [] }
+        if (opts.path.includes('/reminders')) return { items: [] }
+        return {
+          id: 'deal-link-same-tab',
+          title: 'Logo Design',
+          status: 'DEPOSIT_PENDING',
+          price: 50000,
+          depositPercent: 50,
+          depositAmount: 25000,
+          customerName: 'Buyer',
+          depositPayment: {
+            id: 'pay-1',
+            amount: 25000,
+            paymentUrl: 'https://rzp.io/i/test',
+            status: 'CREATED',
+          },
+          cancellationFeePayment: null,
+        }
+      })
+
+      const tree: any = await DealDetailPage({
+        params: { id: 'deal-link-same-tab' },
+      })
+
+      function findElementById(node: any, id: string): any {
+        if (!node || typeof node !== 'object') return null
+        if (Array.isArray(node)) {
+          for (const item of node) {
+            const found = findElementById(item, id)
+            if (found) return found
+          }
+          return null
+        }
+        if (node.props?.id === id) return node
+        if (node.props?.children) {
+          return findElementById(node.props.children, id)
+        }
+        return null
+      }
+
+      const payNowLink = findElementById(tree, 'btn-pay-deposit')
+      expect(payNowLink).not.toBeNull()
+      expect(payNowLink.type).toBe('a')
+      expect(payNowLink.props.href).toBe('https://rzp.io/i/test')
+      expect(payNowLink.props.target).toBeUndefined()
+      expect(payNowLink.props.rel).toBeUndefined()
+    })
   })
 })

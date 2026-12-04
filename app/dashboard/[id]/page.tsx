@@ -237,7 +237,7 @@ export default async function DealDetailPage({
               {depositPayment.shortUrl && depositPayment.status !== 'completed' && (
                 <div className='link-box'>
                   <span className='link-box-url'>{depositPayment.shortUrl}</span>
-                  <a href={depositPayment.shortUrl} target='_blank' rel='noopener noreferrer' className='btn btn-primary btn-sm' id='btn-pay-deposit'>
+                  <a href={depositPayment.shortUrl} className='btn btn-primary btn-sm' id='btn-pay-deposit'>
                     Pay Now ↗
                   </a>
                 </div>
