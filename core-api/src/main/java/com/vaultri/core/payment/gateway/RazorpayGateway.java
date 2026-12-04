@@ -4,21 +4,26 @@ import com.vaultri.core.payment.config.RazorpayProperties;
 import com.vaultri.core.payment.exception.GatewayUnavailableException;
 import com.vaultri.core.payment.gateway.dto.CreateLinkRequest;
 import com.vaultri.core.payment.gateway.dto.PaymentLinkResponse;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
+@Slf4j
 @Component
 public class RazorpayGateway implements PaymentGateway {
 
@@ -70,6 +75,11 @@ public class RazorpayGateway implements PaymentGateway {
         notes.put("dealId", request.dealId().toString());
         body.put("notes", notes);
 
+        buildCallbackUrl(request.dealId()).ifPresent(callbackUrl -> {
+            body.put("callback_url", callbackUrl);
+            body.put("callback_method", "get");
+        });
+
         try {
             Map<?, ?> response = restClient.post()
                     .uri("/v1/payment_links")
@@ -92,6 +102,45 @@ public class RazorpayGateway implements PaymentGateway {
             // Never echo secret, authorization header, or customer contact data
             throw new GatewayUnavailableException("Payment gateway communication failed", e);
         }
+    }
+
+    private Optional<String> buildCallbackUrl(UUID dealId) {
+        String raw = properties.getAppBaseUrl();
+        if (raw == null || raw.isBlank()) {
+            log.warn("APP_BASE_URL is not configured; omitting payment link callback_url");
+            return Optional.empty();
+        }
+        if (dealId == null) {
+            log.warn("Deal ID is missing; omitting payment link callback_url");
+            return Optional.empty();
+        }
+
+        String trimmed = raw.trim();
+        URI uri;
+        try {
+            uri = URI.create(trimmed);
+        } catch (IllegalArgumentException e) {
+            log.warn("APP_BASE_URL is invalid; omitting payment link callback_url");
+            return Optional.empty();
+        }
+
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null || host.isBlank() || uri.getUserInfo() != null) {
+            log.warn("APP_BASE_URL is invalid; omitting payment link callback_url");
+            return Optional.empty();
+        }
+
+        String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+        boolean validScheme = "https".equals(normalizedScheme)
+                || (!properties.isProdProfile() && "http".equals(normalizedScheme));
+        if (!validScheme) {
+            log.warn("APP_BASE_URL uses disallowed URL scheme; omitting payment link callback_url");
+            return Optional.empty();
+        }
+
+        String base = trimmed.replaceAll("/+$", "");
+        return Optional.of(base + "/dashboard/" + dealId + "?paid=1");
     }
 
     @Override

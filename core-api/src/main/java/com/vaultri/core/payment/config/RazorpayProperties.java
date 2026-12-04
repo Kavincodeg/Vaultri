@@ -22,14 +22,19 @@ public class RazorpayProperties {
     private String webhookSecret;
     private String baseUrl = "https://api.razorpay.com";
     private int linkExpiryDays = 30;
+    private String appBaseUrl;
 
     public RazorpayProperties(Environment environment) {
         this.environment = environment;
     }
 
+    public boolean isProdProfile() {
+        return Arrays.asList(environment.getActiveProfiles()).contains("prod");
+    }
+
     @PostConstruct
     public void validate() {
-        boolean isProd = Arrays.asList(environment.getActiveProfiles()).contains("prod");
+        boolean isProd = isProdProfile();
         if (isProd) {
             if (keyId == null || keyId.isBlank()) {
                 throw new IllegalStateException("Production profile requires RAZORPAY_KEY_ID to be configured.");

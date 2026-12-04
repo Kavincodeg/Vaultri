@@ -76,30 +76,67 @@ function getRouteLimiter(pathname: string): Ratelimit | null {
   return _routeLimiters.get(pathname)!
 }
 
+const FAIL_OPEN_ROUTES = new Set([
+  '/api/auth/signup',
+  '/api/auth/callback/credentials',
+])
+
 export async function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl
+  let pathname = ''
+  try {
+    pathname = req.nextUrl.pathname
 
-  const limiter = getRouteLimiter(pathname)
-  if (limiter) {
-    const ip = getIp(req)
-    const { success, limit, remaining } = await limiter.limit(ip)
-    if (!success) {
-      return new NextResponse(
-        JSON.stringify({ error: 'Too many requests — please wait a moment' }),
-        {
-          status: 429,
-          headers: {
-            'Content-Type': 'application/json',
-            'X-RateLimit-Limit': String(limit),
-            'X-RateLimit-Remaining': String(remaining),
-            'Retry-After': '60',
-          },
-        }
-      )
+    const limiter = getRouteLimiter(pathname)
+    if (limiter) {
+      const ip = getIp(req)
+      const { success, limit, remaining } = await limiter.limit(ip)
+      if (!success) {
+        return new NextResponse(
+          JSON.stringify({ error: 'Too many requests — please wait a moment' }),
+          {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-RateLimit-Limit': String(limit),
+              'X-RateLimit-Remaining': String(remaining),
+              'Retry-After': '60',
+            },
+          }
+        )
+      }
     }
-  }
 
-  return NextResponse.next()
+    return NextResponse.next()
+  } catch (err: unknown) {
+    const errorObj =
+      err && typeof err === 'object'
+        ? (err as { name?: unknown; cause?: { code?: unknown } })
+        : undefined
+    const name = typeof errorObj?.name === 'string' ? errorObj.name : undefined
+    const cause =
+      errorObj?.cause && typeof errorObj.cause === 'object'
+        ? errorObj.cause
+        : undefined
+    const causeCode =
+      typeof cause?.code === 'string' || typeof cause?.code === 'number'
+        ? cause.code
+        : undefined
+
+    console.error({
+      name,
+      causeCode,
+      route: pathname,
+    })
+
+    if (FAIL_OPEN_ROUTES.has(pathname)) {
+      return NextResponse.next()
+    }
+
+    return NextResponse.json(
+      { error: 'Service temporarily unavailable' },
+      { status: 503 }
+    )
+  }
 }
 
 export const config = {
