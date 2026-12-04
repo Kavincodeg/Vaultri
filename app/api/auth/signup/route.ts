@@ -5,6 +5,7 @@ import {
   RateLimitedError,
   ValidationError,
   ConflictError,
+  UnavailableError,
 } from '@/lib/core-api/server'
 
 interface CoreSellerResponse {
@@ -17,53 +18,58 @@ interface CoreSellerResponse {
 }
 
 export async function POST(req: NextRequest) {
-  let body: any
   try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json(
-      { error: 'Invalid signup data' },
-      { status: 400 }
-    )
-  }
-
-  if (!body || typeof body !== 'object') {
-    return NextResponse.json(
-      { error: 'Invalid signup data' },
-      { status: 400 }
-    )
-  }
-
-  const { name, email, password, phone } = body
-
-  if (
-    typeof name !== 'string' ||
-    typeof email !== 'string' ||
-    typeof password !== 'string' ||
-    name.length === 0 ||
-    email.length === 0 ||
-    password.length === 0 ||
-    name.length > 254 ||
-    email.length > 254 ||
-    password.length > 128
-  ) {
-    return NextResponse.json(
-      { error: 'Invalid signup data' },
-      { status: 400 }
-    )
-  }
-
-  if (phone !== undefined && phone !== null) {
-    if (typeof phone !== 'string' || phone.length > 32) {
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
       return NextResponse.json(
         { error: 'Invalid signup data' },
         { status: 400 }
       )
     }
-  }
 
-  try {
-    const clientIp = extractClientIp(req.headers)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Invalid signup data' },
+        { status: 400 }
+      )
+    }
+
+    const { name, email, password, phone } = body as Record<string, unknown>
+
+    if (
+      typeof name !== 'string' ||
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      name.length === 0 ||
+      email.length === 0 ||
+      password.length === 0 ||
+      name.length > 254 ||
+      email.length > 254 ||
+      password.length > 128
+    ) {
+      return NextResponse.json(
+        { error: 'Invalid signup data' },
+        { status: 400 }
+      )
+    }
+
+    if (phone !== undefined && phone !== null) {
+      if (typeof phone !== 'string' || phone.length > 32) {
+        return NextResponse.json(
+          { error: 'Invalid signup data' },
+          { status: 400 }
+        )
+      }
+    }
+
+    let clientIp: string | null = null
+    try {
+      clientIp = extractClientIp(req.headers)
+    } catch {
+      clientIp = null
+    }
 
     const seller = await coreApiFetch<CoreSellerResponse>({
       method: 'POST',
@@ -102,6 +108,12 @@ export async function POST(req: NextRequest) {
             'Retry-After': String(err.retryAfter || 60),
           },
         }
+      )
+    }
+    if (err instanceof UnavailableError) {
+      return NextResponse.json(
+        { error: 'Authentication service temporarily unavailable' },
+        { status: 502 }
       )
     }
     return NextResponse.json(

@@ -116,11 +116,48 @@ export interface CoreApiRequestOptions {
   headers?: Record<string, string>
 }
 
-export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T> {
-  const baseUrl = process.env.CORE_API_URL
-  if (!baseUrl) {
+const DEFAULT_CORE_API_TIMEOUT_MS = 8000
+
+function getValidatedBaseUrl(): string {
+  const raw = process.env.CORE_API_URL?.trim()
+  if (!raw) {
     throw new UnavailableError('Backend service configuration missing')
   }
+
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new UnavailableError('Backend service configuration invalid')
+  }
+
+  if (!parsed.hostname) {
+    throw new UnavailableError('Backend service configuration invalid')
+  }
+
+  const isHttps = parsed.protocol === 'https:'
+  const isNonProdHttp =
+    parsed.protocol === 'http:' && process.env.NODE_ENV !== 'production'
+
+  if (!isHttps && !isNonProdHttp) {
+    throw new UnavailableError('Backend service configuration invalid')
+  }
+
+  return raw.replace(/\/+$/, '')
+}
+
+function getCoreApiTimeoutMs(): number {
+  const raw = process.env.CORE_API_TIMEOUT_MS
+  if (!raw) return DEFAULT_CORE_API_TIMEOUT_MS
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_CORE_API_TIMEOUT_MS
+  }
+  return Math.floor(parsed)
+}
+
+export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T> {
+  const baseUrl = getValidatedBaseUrl()
 
   const internalSecret = process.env.CORE_API_INTERNAL_SECRET
 
@@ -150,15 +187,37 @@ export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T
   }
 
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 8000)
+  const timeoutId = setTimeout(() => controller.abort(), getCoreApiTimeoutMs())
 
   try {
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${options.path}`, {
-      method: options.method || 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    })
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}${options.path}`, {
+        method: options.method || 'GET',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      })
+    } catch (err: unknown) {
+      const errorObj =
+        err && typeof err === 'object'
+          ? (err as { name?: unknown; cause?: { code?: unknown; message?: unknown } })
+          : undefined
+      const name = typeof errorObj?.name === 'string' ? errorObj.name : undefined
+      const cause =
+        errorObj?.cause && typeof errorObj.cause === 'object' ? errorObj.cause : undefined
+      const causeCode =
+        typeof cause?.code === 'string' || typeof cause?.code === 'number'
+          ? cause.code
+          : undefined
+      const causeMessage = typeof cause?.message === 'string' ? cause.message : undefined
+      console.error('coreApiFetch failed', {
+        name,
+        causeCode,
+        causeMessage,
+      })
+      throw new UnavailableError('Failed to communicate with service')
+    }
 
     if (!response.ok) {
       if (response.status === 401) {

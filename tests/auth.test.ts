@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { authOptions } from '@/lib/auth'
-import { extractClientIp, coreApiFetch } from '@/lib/core-api/server'
+import { extractClientIp, coreApiFetch, UnavailableError } from '@/lib/core-api/server'
 import { POST as signupPost } from '@/app/api/auth/signup/route'
 import { getAccessTokenOrThrow, NeedsRefreshError } from '@/lib/core-api/session'
 import { sanitizeNextUrl, handleRefreshAttempt } from '@/app/auth/refreshing/sanitize'
@@ -1094,6 +1094,240 @@ describe('Core API Client & Auth Migration Tests', () => {
       expect(routerReplaceMock).toHaveBeenCalledTimes(1)
       expect(routerReplaceMock).toHaveBeenCalledWith('/dashboard/settings')
       expect(result.status).toBe('authenticated')
+    })
+  })
+
+  describe('12. coreApiFetch Resilience, HTTPS Validation, Timeout & Signup 502 JSON', () => {
+    it('coreApiFetch logs only err.name, err.cause?.code, err.cause?.message without secrets/URLs and throws UnavailableError when fetch rejects', async () => {
+      process.env.CORE_API_URL = 'https://core-api.secret-host.internal'
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+      const fetchErr = Object.assign(
+        new TypeError('fetch failed for https://core-api.secret-host.internal with secret-token-xyz'),
+        { cause }
+      )
+      global.fetch = vi.fn().mockRejectedValue(fetchErr)
+
+      await expect(
+        coreApiFetch({
+          path: '/api/v1/auth/signup',
+          token: 'secret-token-xyz',
+          clientIp: '203.0.113.1',
+        })
+      ).rejects.toThrow(UnavailableError)
+
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1)
+      const loggedText = JSON.stringify(consoleErrorSpy.mock.calls[0])
+      expect(loggedText).toContain('TypeError')
+      expect(loggedText).toContain('ECONNREFUSED')
+      expect(loggedText).toContain('connect ECONNREFUSED')
+      expect(loggedText).not.toContain('secret-host.internal')
+      expect(loggedText).not.toContain('secret-token-xyz')
+      expect(loggedText).not.toContain('test-internal-secret-min-32-chars-long')
+      expect(loggedText).not.toContain('Authorization')
+    })
+
+    it('coreApiFetch throws UnavailableError when CORE_API_URL is unset, invalid, non-http(s), or http in production, and allows http outside production', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      })
+      global.fetch = fetchMock
+      const env = process.env as Record<string, string | undefined>
+
+      delete process.env.CORE_API_URL
+      await expect(coreApiFetch({ path: '/api/v1/test' })).rejects.toThrow(UnavailableError)
+
+      process.env.CORE_API_URL = '   '
+      await expect(coreApiFetch({ path: '/api/v1/test' })).rejects.toThrow(UnavailableError)
+
+      process.env.CORE_API_URL = 'not-a-valid-url'
+      await expect(coreApiFetch({ path: '/api/v1/test' })).rejects.toThrow(UnavailableError)
+
+      process.env.CORE_API_URL = 'ftp://core-api.example.com'
+      await expect(coreApiFetch({ path: '/api/v1/test' })).rejects.toThrow(UnavailableError)
+
+      // Production: http: is rejected, https: is allowed
+      env.NODE_ENV = 'production'
+      process.env.CORE_API_URL = 'http://localhost:8080'
+      await expect(coreApiFetch({ path: '/api/v1/test' })).rejects.toThrow(UnavailableError)
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      process.env.CORE_API_URL = 'https://core-api.example.com'
+      await expect(coreApiFetch({ path: '/api/v1/test' })).resolves.toEqual({ ok: true })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      // Outside production (test/development): http: is allowed
+      env.NODE_ENV = 'development'
+      process.env.CORE_API_URL = 'http://localhost:8080'
+      await expect(coreApiFetch({ path: '/api/v1/test' })).resolves.toEqual({ ok: true })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('POST /api/auth/signup returns 502 JSON when fetch rejects', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const cause = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+      global.fetch = vi.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause }))
+
+      const req = new NextRequest('http://localhost:3000/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+      })
+
+      const res = await signupPost(req)
+      expect(res.status).toBe(502)
+      expect(res.headers.get('content-type')).toContain('application/json')
+      expect(await res.json()).toEqual({ error: 'Authentication service temporarily unavailable' })
+    })
+
+    it('POST /api/auth/signup returns 502 JSON when CORE_API_URL is unset or http in production, and allows http outside production', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          id: 'seller-dev-http',
+          email: 'seller@example.com',
+          name: 'Seller',
+        }),
+      })
+      global.fetch = fetchMock
+      const env = process.env as Record<string, string | undefined>
+
+      delete process.env.CORE_API_URL
+      const req1 = new NextRequest('http://localhost:3000/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+      })
+      const res1 = await signupPost(req1)
+      expect(res1.status).toBe(502)
+      expect(res1.headers.get('content-type')).toContain('application/json')
+      expect(await res1.json()).toEqual({ error: 'Authentication service temporarily unavailable' })
+
+      env.NODE_ENV = 'production'
+      process.env.CORE_API_URL = 'http://insecure.example.com'
+      const req2 = new NextRequest('http://localhost:3000/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+      })
+      const res2 = await signupPost(req2)
+      expect(res2.status).toBe(502)
+      expect(res2.headers.get('content-type')).toContain('application/json')
+      expect(await res2.json()).toEqual({ error: 'Authentication service temporarily unavailable' })
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      env.NODE_ENV = 'test'
+      process.env.CORE_API_URL = 'http://localhost:8080'
+      const req3 = new NextRequest('http://localhost:3000/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+      })
+      const res3 = await signupPost(req3)
+      expect(res3.status).toBe(201)
+      expect(await res3.json()).toEqual({
+        id: 'seller-dev-http',
+        email: 'seller@example.com',
+        name: 'Seller',
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('POST /api/auth/signup aborts on CORE_API_TIMEOUT_MS and returns 502 JSON', async () => {
+      process.env.CORE_API_TIMEOUT_MS = '30'
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      global.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+          }
+          if (init?.signal?.aborted) {
+            onAbort()
+            return
+          }
+          init?.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+      })
+
+      const req = new NextRequest('http://localhost:3000/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+      })
+
+      const res = await signupPost(req)
+      expect(res.status).toBe(502)
+      expect(res.headers.get('content-type')).toContain('application/json')
+      expect(await res.json()).toEqual({ error: 'Authentication service temporarily unavailable' })
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(consoleErrorSpy.mock.calls[0])).toContain('AbortError')
+    })
+
+    it('POST /api/auth/signup always returns JSON even if req.json() or IP extraction throws', async () => {
+      const badJsonReq = {
+        json: async () => {
+          throw new Error('Unexpected stream error')
+        },
+        headers: new Headers(),
+      } as unknown as NextRequest
+
+      const resBadJson = await signupPost(badJsonReq)
+      expect(resBadJson.status).toBe(400)
+      expect(resBadJson.headers.get('content-type')).toContain('application/json')
+      expect(await resBadJson.json()).toEqual({ error: 'Invalid signup data' })
+
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          id: 'seller-ip-err',
+          email: 'seller@example.com',
+          name: 'Seller',
+        }),
+      })
+      const badHeadersReq = {
+        json: async () => ({
+          name: 'Seller',
+          email: 'seller@example.com',
+          password: 'password123',
+        }),
+        get headers() {
+          throw new Error('Header access failed')
+        },
+      } as unknown as NextRequest
+
+      const resBadHeaders = await signupPost(badHeadersReq)
+      expect(resBadHeaders.headers.get('content-type')).toContain('application/json')
+      const body = await resBadHeaders.json()
+      expect(resBadHeaders.status).toBe(201)
+      expect(body).toEqual({
+        id: 'seller-ip-err',
+        email: 'seller@example.com',
+        name: 'Seller',
+      })
     })
   })
 })
