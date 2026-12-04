@@ -84,9 +84,10 @@ describe('Part B: Deletions, Cleanup, and Settings Page Migration', () => {
       expect(violatingImports).toEqual([])
     })
 
-    it('verifies /api/settings/status does not return a qstash entry', async () => {
+    it('verifies /api/settings/status does not return a qstash entry and points webhookUrl at core-api', async () => {
       process.env.RAZORPAY_KEY_ID = 'test_key_id'
       process.env.RAZORPAY_KEY_SECRET = 'test_key_secret'
+      process.env.CORE_API_URL = 'https://core-api.example.com/'
       mockGetServerSession.mockResolvedValue({
         user: { email: 'seller@example.com', name: 'Seller' },
       })
@@ -94,6 +95,26 @@ describe('Part B: Deletions, Cleanup, and Settings Page Migration', () => {
       const res = await GET()
       const data = await res.json()
       expect(data.qstash).toBeUndefined()
+      expect(data.razorpay.webhookUrl).toBe('https://core-api.example.com/webhooks/razorpay')
+    })
+
+    it('verifies /api/settings/status returns empty webhookUrl without throwing when CORE_API_URL is unset', async () => {
+      const originalCoreApiUrl = process.env.CORE_API_URL
+      delete process.env.CORE_API_URL
+      try {
+        mockGetServerSession.mockResolvedValue({
+          user: { email: 'seller@example.com', name: 'Seller' },
+        })
+        const { GET } = await import('@/app/api/settings/status/route')
+        const res = await GET()
+        expect(res.status).toBe(200)
+        const data = await res.json()
+        expect(data.razorpay.webhookUrl).toBe('')
+      } finally {
+        if (originalCoreApiUrl !== undefined) {
+          process.env.CORE_API_URL = originalCoreApiUrl
+        }
+      }
     })
 
     it('verifies next.config.js does not set ignoreBuildErrors or ignoreDuringBuilds to true', () => {

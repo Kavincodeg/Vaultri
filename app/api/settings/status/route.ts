@@ -14,14 +14,15 @@ export async function GET() {
     const razorpayKeyId = process.env.RAZORPAY_KEY_ID ?? ''
     const gmailUser = process.env.GMAIL_USER ?? ''
     const geminiKey = process.env.GEMINI_API_KEY ?? ''
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://vaultri.vercel.app'
+    const coreApiUrl = (process.env.CORE_API_URL ?? '').trim().replace(/\/+$/, '')
+    const webhookUrl = coreApiUrl ? `${coreApiUrl}/webhooks/razorpay` : ''
 
     return NextResponse.json({
       razorpay: {
         configured: Boolean(razorpayKeyId && process.env.RAZORPAY_KEY_SECRET),
         keyIdPrefix: razorpayKeyId ? `${razorpayKeyId.slice(0, 8)}...` : 'Not configured',
         webhookSecretConfigured: Boolean(process.env.RAZORPAY_WEBHOOK_SECRET),
-        webhookUrl: `${appUrl.replace(/\/$/, '')}/api/webhook`,
+        webhookUrl,
       },
       email: {
         configured: Boolean(gmailUser && process.env.GMAIL_APP_PASSWORD),
