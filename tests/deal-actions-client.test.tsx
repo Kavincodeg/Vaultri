@@ -211,4 +211,44 @@ describe('DealActions Client Idempotency Key Lifecycle', () => {
     const key4 = fetchCalls[3].headers['Idempotency-Key']
     expect(key4).not.toBe(key3)
   })
+
+  it.each(['draft', 'deposit_pending'])(
+    'hides "Generate Cancellation Fee" button and shows deposit-required helper text for unpaid status %s',
+    (status) => {
+      render(
+        React.createElement(DealActions, {
+          dealId: 'deal-unpaid-1',
+          status,
+          totalPrice: 50000,
+          customerName: 'Alice',
+          description: 'Custom ring',
+          pendingReminderIds: [],
+          reminders: [],
+        })
+      )
+
+      expect(screen.queryByRole('button', { name: /generate cancellation fee/i })).toBeNull()
+      expect(screen.getByText('Cancellation fees apply only after the deposit is paid.')).toBeTruthy()
+    }
+  )
+
+  it.each(['deposit_paid', 'in_progress'])(
+    'shows "Generate Cancellation Fee" button and hides deposit-required helper text for paid status %s',
+    (status) => {
+      render(
+        React.createElement(DealActions, {
+          dealId: 'deal-paid-1',
+          status,
+          totalPrice: 50000,
+          customerName: 'Alice',
+          description: 'Custom ring',
+          pendingReminderIds: [],
+          reminders: [],
+        })
+      )
+
+      expect(screen.getByRole('button', { name: /generate cancellation fee/i })).toBeTruthy()
+      expect(screen.queryByText('Cancellation fees apply only after the deposit is paid.')).toBeNull()
+    }
+  )
 })

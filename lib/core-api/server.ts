@@ -21,19 +21,37 @@ export class RateLimitedError extends Error {
   }
 }
 
+export interface CoreApiProblemDetails {
+  problemType?: string
+  problemTitle?: string
+  problemDetail?: string
+}
+
 export class ValidationError extends Error {
-  constructor(message = 'Validation failed') {
+  readonly problemType?: string
+  readonly problemTitle?: string
+  readonly problemDetail?: string
+  constructor(message = 'Validation failed', problem?: CoreApiProblemDetails) {
     super(message)
     this.name = 'ValidationError'
+    this.problemType = problem?.problemType
+    this.problemTitle = problem?.problemTitle
+    this.problemDetail = problem?.problemDetail
   }
 }
 
 export class ConflictError extends Error {
   readonly retryAfter?: number
-  constructor(message = 'Conflict', retryAfter?: number) {
+  readonly problemType?: string
+  readonly problemTitle?: string
+  readonly problemDetail?: string
+  constructor(message = 'Conflict', retryAfter?: number, problem?: CoreApiProblemDetails) {
     super(message)
     this.name = 'ConflictError'
     this.retryAfter = retryAfter
+    this.problemType = problem?.problemType
+    this.problemTitle = problem?.problemTitle
+    this.problemDetail = problem?.problemDetail
   }
 }
 
@@ -45,9 +63,15 @@ export class NotFoundError extends Error {
 }
 
 export class UnprocessableEntityError extends Error {
-  constructor(message = 'Unprocessable entity') {
+  readonly problemType?: string
+  readonly problemTitle?: string
+  readonly problemDetail?: string
+  constructor(message = 'Unprocessable entity', problem?: CoreApiProblemDetails) {
     super(message)
     this.name = 'UnprocessableEntityError'
+    this.problemType = problem?.problemType
+    this.problemTitle = problem?.problemTitle
+    this.problemDetail = problem?.problemDetail
   }
 }
 
@@ -156,6 +180,26 @@ function getCoreApiTimeoutMs(): number {
   return Math.floor(parsed)
 }
 
+async function readProblemDetails(response: Response): Promise<CoreApiProblemDetails | undefined> {
+  if (typeof response.json !== 'function') return undefined
+  try {
+    const body = (await response.json()) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') return undefined
+    return {
+      problemType: typeof body.type === 'string' ? body.type : undefined,
+      problemTitle: typeof body.title === 'string' ? body.title : undefined,
+      problemDetail:
+        typeof body.detail === 'string'
+          ? body.detail
+          : typeof body.message === 'string'
+            ? body.message
+            : undefined,
+    }
+  } catch {
+    return undefined
+  }
+}
+
 export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T> {
   const baseUrl = getValidatedBaseUrl()
 
@@ -227,7 +271,8 @@ export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T
         throw new NotFoundError()
       }
       if (response.status === 422) {
-        throw new UnprocessableEntityError()
+        const problem = await readProblemDetails(response)
+        throw new UnprocessableEntityError('Unprocessable entity', problem)
       }
       if (response.status === 429) {
         const retryAfterHeader = typeof response.headers?.get === 'function' ? response.headers.get('retry-after') : null
@@ -249,10 +294,12 @@ export async function coreApiFetch<T>(options: CoreApiRequestOptions): Promise<T
             retryAfter = parsed
           }
         }
-        throw new ConflictError('Conflict', retryAfter)
+        const problem = await readProblemDetails(response)
+        throw new ConflictError('Conflict', retryAfter, problem)
       }
       if (response.status === 400) {
-        throw new ValidationError()
+        const problem = await readProblemDetails(response)
+        throw new ValidationError('Validation failed', problem)
       }
       throw new UnavailableError('Service returned an error status')
     }

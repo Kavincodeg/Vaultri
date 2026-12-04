@@ -12,6 +12,32 @@ import {
 
 // mirrors core-api vaultri.cancellation.fee-percent
 const CANCELLATION_FEE_PERCENT = 50
+const DEPOSIT_REQUIRED_ERROR = 'Cancellation fees apply only after the deposit is paid'
+const DISALLOWED_FEE_STATUSES = new Set(['DRAFT', 'DEPOSIT_PENDING', 'COMPLETED', 'CANCELLED'])
+
+function isStatusRuleRejection(
+  err: ValidationError | ConflictError | UnprocessableEntityError,
+  dealStatus?: unknown
+): boolean {
+  if (err.problemType === 'https://vaultri.com/errors/illegal-transition') {
+    return true
+  }
+  if (
+    err.problemType === 'https://vaultri.com/errors/invalid-cancellation-fee' &&
+    typeof err.problemDetail === 'string' &&
+    /exceeds maximum permitted 0 paise/i.test(err.problemDetail)
+  ) {
+    return true
+  }
+  if (
+    err instanceof ValidationError &&
+    typeof dealStatus === 'string' &&
+    DISALLOWED_FEE_STATUSES.has(dealStatus.toUpperCase())
+  ) {
+    return true
+  }
+  return false
+}
 
 export async function POST(req: NextRequest) {
   let token: string
@@ -96,6 +122,9 @@ export async function POST(req: NextRequest) {
     })
   } catch (err: unknown) {
     if (err instanceof ConflictError) {
+      if (isStatusRuleRejection(err, deal.status)) {
+        return NextResponse.json({ error: DEPOSIT_REQUIRED_ERROR }, { status: 409 })
+      }
       const responseHeaders: Record<string, string> = {}
       if (err.retryAfter !== undefined) {
         responseHeaders['Retry-After'] = String(err.retryAfter)
@@ -106,6 +135,9 @@ export async function POST(req: NextRequest) {
       )
     }
     if (err instanceof UnprocessableEntityError) {
+      if (isStatusRuleRejection(err, deal.status)) {
+        return NextResponse.json({ error: DEPOSIT_REQUIRED_ERROR }, { status: 422 })
+      }
       return NextResponse.json(
         { error: 'Idempotency key was previously used with a different request payload' },
         { status: 422 }
@@ -115,6 +147,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Deal not found' }, { status: 404 })
     }
     if (err instanceof ValidationError) {
+      if (isStatusRuleRejection(err, deal.status)) {
+        return NextResponse.json({ error: DEPOSIT_REQUIRED_ERROR }, { status: 400 })
+      }
       return NextResponse.json({ error: 'Invalid cancellation request' }, { status: 400 })
     }
     if (err instanceof UnauthorizedError) {

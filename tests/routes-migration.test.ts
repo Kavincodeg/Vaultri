@@ -562,6 +562,138 @@ describe('Route Handlers Migration to Core-API', () => {
       const data = await res.json()
       expect(data.error).toBe('Failed to cancel deal')
     })
+
+    it('returns fixed deposit-required message when core-api rejects 400 invalid-cancellation-fee for unpaid deal', async () => {
+      const originalCoreApiUrl = process.env.CORE_API_URL
+      process.env.CORE_API_URL = 'https://core-api.example.com'
+      try {
+        vi.spyOn(sessionModule, 'getAccessTokenOrThrow').mockResolvedValue('valid-access-token')
+        global.fetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+          if (!init?.method || init.method === 'GET') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ id: 'deal-1', price: 50000, status: 'DEPOSIT_PENDING' }),
+            }
+          }
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              type: 'https://vaultri.com/errors/invalid-cancellation-fee',
+              title: 'Invalid Cancellation Fee',
+              detail: 'Requested cancellation fee 25000 paise exceeds maximum permitted 0 paise',
+            }),
+          }
+        })
+
+        const req = new NextRequest('http://localhost:3000/api/cancellation', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': 'key-unpaid-400',
+          },
+          body: JSON.stringify({ dealId: 'deal-1' }),
+        })
+
+        const res = await cancelDealHandler(req)
+        expect(res.status).toBe(400)
+        const data = await res.json()
+        expect(data.error).toBe('Cancellation fees apply only after the deposit is paid')
+        expect(JSON.stringify(data)).not.toContain('exceeds maximum permitted')
+      } finally {
+        if (originalCoreApiUrl === undefined) delete process.env.CORE_API_URL
+        else process.env.CORE_API_URL = originalCoreApiUrl
+      }
+    })
+
+    it('returns fixed deposit-required message when core-api rejects 409 illegal-transition', async () => {
+      const originalCoreApiUrl = process.env.CORE_API_URL
+      process.env.CORE_API_URL = 'https://core-api.example.com'
+      try {
+        vi.spyOn(sessionModule, 'getAccessTokenOrThrow').mockResolvedValue('valid-access-token')
+        global.fetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+          if (!init?.method || init.method === 'GET') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ id: 'deal-1', price: 50000, status: 'COMPLETED' }),
+            }
+          }
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              type: 'https://vaultri.com/errors/illegal-transition',
+              title: 'Illegal Deal Transition',
+              detail: 'Illegal deal transition from COMPLETED to CANCELLED',
+            }),
+          }
+        })
+
+        const req = new NextRequest('http://localhost:3000/api/cancellation', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': 'key-illegal-409',
+          },
+          body: JSON.stringify({ dealId: 'deal-1' }),
+        })
+
+        const res = await cancelDealHandler(req)
+        expect(res.status).toBe(409)
+        const data = await res.json()
+        expect(data.error).toBe('Cancellation fees apply only after the deposit is paid')
+        expect(JSON.stringify(data)).not.toContain('Illegal deal transition')
+      } finally {
+        if (originalCoreApiUrl === undefined) delete process.env.CORE_API_URL
+        else process.env.CORE_API_URL = originalCoreApiUrl
+      }
+    })
+
+    it('keeps "Invalid cancellation request" for other 400 validation errors without leaking raw text', async () => {
+      const originalCoreApiUrl = process.env.CORE_API_URL
+      process.env.CORE_API_URL = 'https://core-api.example.com'
+      try {
+        vi.spyOn(sessionModule, 'getAccessTokenOrThrow').mockResolvedValue('valid-access-token')
+        global.fetch = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+          if (!init?.method || init.method === 'GET') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ id: 'deal-1', price: 50000, status: 'IN_PROGRESS' }),
+            }
+          }
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              type: 'https://vaultri.com/errors/validation-error',
+              title: 'Validation Error',
+              detail: 'reason: raw internal validation detail',
+            }),
+          }
+        })
+
+        const req = new NextRequest('http://localhost:3000/api/cancellation', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': 'key-other-400',
+          },
+          body: JSON.stringify({ dealId: 'deal-1' }),
+        })
+
+        const res = await cancelDealHandler(req)
+        expect(res.status).toBe(400)
+        const data = await res.json()
+        expect(data.error).toBe('Invalid cancellation request')
+        expect(JSON.stringify(data)).not.toContain('raw internal validation detail')
+      } finally {
+        if (originalCoreApiUrl === undefined) delete process.env.CORE_API_URL
+        else process.env.CORE_API_URL = originalCoreApiUrl
+      }
+    })
   })
 
   describe('6. POST /api/reminders', () => {

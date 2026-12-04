@@ -114,7 +114,9 @@ export function DealActions({
   const isCancelled = status === 'cancelled'
   const isCompleted = completed
   const canComplete = !isCompleted && !isCancelled && (status === 'deposit_paid' || status === 'in_progress')
-  const canCancel = !isCancelled && !isCompleted && status !== 'draft'
+  // Mirrors core-api StageBasedCancellationFeePolicy: fee > 0 is allowed only in DEPOSIT_PAID or IN_PROGRESS
+  const canCancel = !isCancelled && !isCompleted && (status === 'deposit_paid' || status === 'in_progress')
+  const showPreDepositCancellationNote = !isCancelled && !isCompleted && !canCancel
 
   // Reminder status display helpers
   const failedReminders = reminders.filter((r) => r.status === 'failed')
@@ -247,6 +249,17 @@ export function DealActions({
               ? <><span className='spinner' />&nbsp;AI generating fee link...</>
               : '🛑 Generate Cancellation Fee'}
           </button>
+        </div>
+      )}
+
+      {showPreDepositCancellationNote && !cancResult && (
+        <div className='card' style={{ border: '1px solid var(--border)' }}>
+          <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.9rem', color: 'var(--text)' }}>
+            ⚠️ Customer Cancelled?
+          </div>
+          <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', margin: 0, lineHeight: '1.5' }}>
+            Cancellation fees apply only after the deposit is paid.
+          </p>
         </div>
       )}
 
