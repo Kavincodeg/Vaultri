@@ -87,4 +87,20 @@ class RazorpayPropertiesValidationTest {
         assertThat(str).doesNotContain("super_secret_key_password");
         assertThat(str).doesNotContain("super_secret_webhook_signature");
     }
+
+    @Test
+    @DisplayName("isProdProfile reflects active prod profile and appBaseUrl stores configured value")
+    void testAppBaseUrlAndProdProfileCheck() {
+        MockEnvironment nonProd = new MockEnvironment();
+        nonProd.setActiveProfiles("dev");
+        RazorpayProperties devProps = new RazorpayProperties(nonProd);
+        devProps.setAppBaseUrl("http://localhost:3000");
+        assertThat(devProps.isProdProfile()).isFalse();
+        assertThat(devProps.getAppBaseUrl()).isEqualTo("http://localhost:3000");
+
+        MockEnvironment prod = new MockEnvironment();
+        prod.setActiveProfiles("prod");
+        RazorpayProperties prodProps = new RazorpayProperties(prod);
+        assertThat(prodProps.isProdProfile()).isTrue();
+    }
 }

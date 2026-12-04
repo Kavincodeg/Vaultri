@@ -52,6 +52,7 @@ vaultri:
     webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
     base-url: ${RAZORPAY_BASE_URL:https://api.razorpay.com}
     link-expiry-days: ${RAZORPAY_LINK_EXPIRY_DAYS:30}
+    app-base-url: ${APP_BASE_URL:}
   mail:
     host: ${MAIL_HOST:}
     port: ${MAIL_PORT:587}

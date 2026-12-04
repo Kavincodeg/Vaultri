@@ -18,7 +18,13 @@ function statusCls(s: string) {
   return m[s] ?? 'badge-draft'
 }
 
-export default async function DealDetailPage({ params }: { params: { id: string } }) {
+export default async function DealDetailPage({
+  params,
+  searchParams,
+}: {
+  params: { id: string }
+  searchParams?: { paid?: string | string[] }
+}) {
   const session = await getServerSession(authOptions)
   if (!session?.user || (session as any).error) redirect('/auth/signin')
 
@@ -120,12 +126,18 @@ export default async function DealDetailPage({ params }: { params: { id: string 
     protectionItems.push({ label: 'Payment Reminders', value: false })
   }
 
+  const paidParam = Array.isArray(searchParams?.paid)
+    ? searchParams?.paid[0]
+    : searchParams?.paid
+  const isPaidCallback = paidParam === '1'
+
   return (
     <div className='container' style={{ paddingBottom: '64px' }}>
       <PaymentStatusPoller
         dealId={deal.id}
         initialDepositStatus={depositPayment?.status ?? null}
         initialDealStatus={uiStatus}
+        isPaidCallback={isPaidCallback}
       />
 
       {/* Back button */}

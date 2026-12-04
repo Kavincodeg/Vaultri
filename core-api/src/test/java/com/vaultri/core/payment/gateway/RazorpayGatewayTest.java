@@ -1,5 +1,9 @@
 package com.vaultri.core.payment.gateway;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.vaultri.core.payment.config.RazorpayProperties;
 import com.vaultri.core.payment.exception.GatewayUnavailableException;
 import com.vaultri.core.payment.gateway.dto.CreateLinkRequest;
@@ -7,6 +11,7 @@ import com.vaultri.core.payment.gateway.dto.PaymentLinkResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -17,6 +22,7 @@ import org.springframework.web.client.RestClient;
 import java.net.SocketTimeoutException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -90,6 +96,137 @@ class RazorpayGatewayTest {
 
         assertThat(response.linkId()).isEqualTo("plink_test_98765");
         assertThat(response.shortUrl()).isEqualTo("https://rzp.io/i/fake123");
+    }
+
+    @Test
+    @DisplayName("createPaymentLink: sends callback_url (without trailing slash) and callback_method=get when APP_BASE_URL is valid https")
+    void testCreatePaymentLinkWithValidHttpsAppBaseUrl() {
+        properties.setAppBaseUrl("https://vaultri.vercel.app/");
+        UUID paymentId = UUID.randomUUID();
+        UUID dealId = UUID.randomUUID();
+        Instant dueDate = Instant.now().plus(5, ChronoUnit.DAYS);
+
+        CreateLinkRequest request = new CreateLinkRequest(
+                paymentId, 50000L, "Website Redesign", dealId, dueDate
+        );
+
+        String responseJson = """
+                {
+                  "id": "plink_cb_123",
+                  "short_url": "https://rzp.io/i/cb123",
+                  "status": "created"
+                }
+                """;
+
+        mockServer.expect(requestTo("https://api.razorpay.com/v1/payment_links"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.callback_url").value("https://vaultri.vercel.app/dashboard/" + dealId + "?paid=1"))
+                .andExpect(jsonPath("$.callback_method").value("get"))
+                .andRespond(withSuccess(responseJson, MediaType.APPLICATION_JSON));
+
+        PaymentLinkResponse response = razorpayGateway.createPaymentLink(request);
+        mockServer.verify();
+        assertThat(response.linkId()).isEqualTo("plink_cb_123");
+    }
+
+    @Test
+    @DisplayName("createPaymentLink: allows http APP_BASE_URL outside prod profile")
+    void testCreatePaymentLinkWithHttpOutsideProd() {
+        MockEnvironment devEnv = new MockEnvironment();
+        devEnv.setActiveProfiles("dev");
+        RazorpayProperties devProps = new RazorpayProperties(devEnv);
+        devProps.setKeyId("rzp_test_key123");
+        devProps.setKeySecret("rzp_test_secret456");
+        devProps.setBaseUrl("https://api.razorpay.com");
+        devProps.setAppBaseUrl("http://localhost:3000/");
+
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        RazorpayGateway gateway = new RazorpayGateway(devProps, builder);
+
+        UUID dealId = UUID.randomUUID();
+        CreateLinkRequest request = new CreateLinkRequest(
+                UUID.randomUUID(), 50000L, "Local Dev Deal", dealId, null
+        );
+
+        server.expect(requestTo("https://api.razorpay.com/v1/payment_links"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.callback_url").value("http://localhost:3000/dashboard/" + dealId + "?paid=1"))
+                .andExpect(jsonPath("$.callback_method").value("get"))
+                .andRespond(withSuccess("{\"id\":\"plink_dev\",\"short_url\":\"https://rzp.io/i/dev\"}", MediaType.APPLICATION_JSON));
+
+        PaymentLinkResponse response = gateway.createPaymentLink(request);
+        server.verify();
+        assertThat(response.linkId()).isEqualTo("plink_dev");
+    }
+
+    @Test
+    @DisplayName("createPaymentLink: omits callback_url and callback_method and logs warning without values when APP_BASE_URL is unset or invalid")
+    void testCreatePaymentLinkOmitsCallbackUrlWhenInvalidOrUnset() {
+        Logger logger = (Logger) LoggerFactory.getLogger(RazorpayGateway.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            // 1. Unset / blank APP_BASE_URL
+            properties.setAppBaseUrl("   ");
+            UUID dealId = UUID.randomUUID();
+            CreateLinkRequest req1 = new CreateLinkRequest(UUID.randomUUID(), 50000L, "Blank URL", dealId, null);
+
+            mockServer.expect(requestTo("https://api.razorpay.com/v1/payment_links"))
+                    .andExpect(jsonPath("$.callback_url").doesNotExist())
+                    .andExpect(jsonPath("$.callback_method").doesNotExist())
+                    .andRespond(withSuccess("{\"id\":\"plink_blank\",\"short_url\":\"https://rzp.io/i/b\"}", MediaType.APPLICATION_JSON));
+            razorpayGateway.createPaymentLink(req1);
+            mockServer.verify();
+
+            // 2. Malformed APP_BASE_URL
+            mockServer.reset();
+            properties.setAppBaseUrl("not-a-valid-url");
+            CreateLinkRequest req2 = new CreateLinkRequest(UUID.randomUUID(), 50000L, "Invalid URL", dealId, null);
+
+            mockServer.expect(requestTo("https://api.razorpay.com/v1/payment_links"))
+                    .andExpect(jsonPath("$.callback_url").doesNotExist())
+                    .andExpect(jsonPath("$.callback_method").doesNotExist())
+                    .andRespond(withSuccess("{\"id\":\"plink_inv\",\"short_url\":\"https://rzp.io/i/i\"}", MediaType.APPLICATION_JSON));
+            razorpayGateway.createPaymentLink(req2);
+            mockServer.verify();
+
+            // 3. http:// under prod profile must be rejected and omitted
+            MockEnvironment prodEnv = new MockEnvironment();
+            prodEnv.setActiveProfiles("prod");
+            RazorpayProperties prodProps = new RazorpayProperties(prodEnv);
+            prodProps.setKeyId("rzp_live_123");
+            prodProps.setKeySecret("rzp_live_secret");
+            prodProps.setBaseUrl("https://api.razorpay.com");
+            prodProps.setAppBaseUrl("http://insecure-app.example.com");
+
+            RestClient.Builder builder = RestClient.builder();
+            MockRestServiceServer prodServer = MockRestServiceServer.bindTo(builder).build();
+            RazorpayGateway prodGateway = new RazorpayGateway(prodProps, builder);
+
+            CreateLinkRequest req3 = new CreateLinkRequest(UUID.randomUUID(), 50000L, "Prod HTTP URL", dealId, null);
+            prodServer.expect(requestTo("https://api.razorpay.com/v1/payment_links"))
+                    .andExpect(jsonPath("$.callback_url").doesNotExist())
+                    .andExpect(jsonPath("$.callback_method").doesNotExist())
+                    .andRespond(withSuccess("{\"id\":\"plink_prod\",\"short_url\":\"https://rzp.io/i/p\"}", MediaType.APPLICATION_JSON));
+            prodGateway.createPaymentLink(req3);
+            prodServer.verify();
+
+            List<ILoggingEvent> warnings = appender.list.stream()
+                    .filter(e -> e.getLevel() == Level.WARN)
+                    .toList();
+            assertThat(warnings).hasSize(3);
+            for (ILoggingEvent event : warnings) {
+                assertThat(event.getFormattedMessage())
+                        .doesNotContain("not-a-valid-url")
+                        .doesNotContain("insecure-app.example.com")
+                        .doesNotContain(dealId.toString());
+            }
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
